@@ -411,6 +411,21 @@ the game's gamepad focus fail when the menu closes ("blocked" window). Its toolt
 addon's own code, apart: the game's gamepad navigation runs a button's hover code inside its own,
 which marked the game's bar with the addon's name (1.25.1; the auction house buttons too).
 
+### Triggers: double tap for another page
+
+Home › Gamepad › **Triggers: double tap for another page** (off by default): tap LT, then press it again
+at once and hold it: A, B, X, Y and the D-pad use the left bar of the game's page 2 (or 3: *Double tap:
+page*) while it is held. RT the same, with the right bar. Held once, the triggers work as before.
+
+- **To fill it**: turn the game's own bar to that page (LB + RB with the D-pad's left / right) and put your
+  spells on its LT and RT bars. Nothing else is stored: they are the game's own slots.
+- **In combat too.** *Double tap: speed* (300 ms by default) is how long after the first press the second
+  one counts; secure code has no clock, so it may count up to about 0.15 s longer.
+- **With Triggers: press to switch**: the second press let go alone, the page stays on; the same trigger
+  pressed again puts it off.
+- A trigger used with a button, or with LB / RB, is no tap. The spells the game opens in a pop-out menu
+  (a hunter's aspects...) are best kept off these two bars.
+
 ### Triggers: press to switch
 
 Home › Gamepad › **Triggers: press to switch** (off by default): no need to hold a trigger to use its

@@ -1175,6 +1175,32 @@ local function displayRows(b)
         disabled = not (on and f.triggerToggle), tip = L.TIP_TOGGLE_COMBAT,
         get = function() return f.toggleCombatRelease == true end,
         set = function(v) f.toggleCombatRelease = v end })
+    -- (asked) As in another game's cross hotbar: LT LT, RT RT
+    local T = CK.Toggle
+    b.check({ id = "d_double", label = L.LBL_DOUBLE_TAP, disabled = not on, tip = L.TIP_DOUBLE_TAP,
+        get = function() return f.doubleTap == true end,
+        set = function(v)
+            f.doubleTap = v
+            M:Apply()
+        end })
+    b.choice({ id = "d_double_page", label = L.LBL_DOUBLE_TAP_PAGE, indent = true, disabled = not (on and f.doubleTap),
+        tip = L.TIP_DOUBLE_TAP_PAGE,
+        text = function() return tostring(T:DoublePage()) end,
+        step = function()
+            f.doubleTapPage = T:DoublePage() == 2 and 3 or 2
+            M:Apply()
+        end })
+    b.choice({ id = "d_double_time", label = L.LBL_DOUBLE_TAP_TIME, indent = true, disabled = not (on and f.doubleTap),
+        tip = L.TIP_DOUBLE_TAP_TIME,
+        text = function() return format("%d ms", T:DoubleWindow()) end,
+        step = function(d)
+            local times, at = T.DOUBLE_WINDOWS, 1
+            for i, ms in ipairs(times) do
+                if ms <= T:DoubleWindow() then at = i end
+            end
+            f.doubleTapWindow = times[(at - 1 + d) % #times + 1]
+            M:Apply()
+        end })
     b.header(L.HDR_NEXT_TO_BAR)
     b.check({ id = "d_extra", label = L.LBL_EXTRA_BUTTONS, disabled = not on, tip = L.FEAT_EXTRA_DISPLAY,
         get = function() return f.extraDisplay end,

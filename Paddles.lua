@@ -161,7 +161,10 @@ function P:LiveButton(action)
 end
 
 -- Action slot the game's button shown there holds (the stance bar's in a stance)
+-- "bar:left:a:2": that button's slot on another page (Toggle.lua, double tap)
 function P:NativeSlot(action)
+    local bar, key, page = (action or ""):match("^bar:(%a+):(%a+):(%d+)$")
+    if page then return CK.Toggle:PagedSlot(bar, key, tonumber(page)) end
     local native = self:LiveButton(action)
     local slot = native and native.action
     if type(slot) == "number" and slot > 0 then return slot end

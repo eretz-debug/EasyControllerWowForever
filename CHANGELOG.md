@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.31.0-doubletap
+
+- **Triggers: double tap for another page** (Home › Gamepad, off by default): LT LT held, the left bar of
+  the game's page 2 (or 3); RT RT held, its right bar. In combat too, held or with *Triggers: press to
+  switch*.
+
 ## 1.30.0
 
 **Dual specialization: each of your talents has its own buttons, by itself.** The first time your talents

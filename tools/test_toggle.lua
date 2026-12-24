@@ -1,0 +1,333 @@
+-- Run from the addon root with Lua 5.1. Toggle.lua's secure code (the
+-- triggers, their double tap, its clock) in a small stand-in for the game:
+-- frames and their attributes, snippets with the secure environment's
+-- functions only, the combat lockdown, override bindings, the state driver
+-- manager's passes (SecureStateDriver.lua). Not the game itself.
+local function equal(actual, expected, message)
+    assert(actual == expected, (message or "unexpected value") .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual))
+end
+
+local BAR = { a = 6, b = 7, x = 5, y = 8, left = 1, up = 2, right = 3, down = 4 }
+local PAD = { a = "PAD1", b = "PAD2", x = "PAD3", y = "PAD4", left = "PADDLEFT", up = "PADDUP", right = "PADDRIGHT", down = "PADDDOWN" }
+
+-- features: the options; mods: the triggers' modifiers ({ PADLTRIGGER = "SHIFT" })
+local function fixture(features, mods)
+    local w = { combat = false, secure = 0, pad = {}, bindings = {}, cast = {}, clicked = {}, throttle = 0.2, timer = 0, now = 0 }
+    local drivers = {}
+    local Frame = {}
+    -- (anything a look asks of a region: nothing)
+    Frame.__index = function(_, k)
+        return Frame[k] or (type(k) == "string" and k:find("^%u") and function() end) or nil
+    end
+    local function locked() return w.combat and w.secure == 0 end
+
+    local ENV = { tonumber = tonumber, tostring = tostring, type = type, max = math.max, min = math.min, ceil = math.ceil,
+        floor = math.floor, format = string.format, strsub = string.sub, select = select, ipairs = ipairs,
+        GetGamePadState = function() return { buttons = w.pad } end }
+    local function run(code, args, ...)
+        assert(not code:find("function") and not code:find("[{}]"), "refused by the game's secure code")
+        local names = args == "" and "..." or args .. ", ..."
+        local chunk = assert(loadstring("return function(" .. names .. ") " .. code .. " end"))()
+        setfenv(chunk, setmetatable({}, { __index = function(_, k)
+            return ENV[k] or error("not in the secure environment: " .. tostring(k), 2)
+        end, __newindex = function(_, k) error("global set: " .. tostring(k), 2) end }))
+        w.secure = w.secure + 1
+        local a, b, c = chunk(...)
+        w.secure = w.secure - 1
+        return a, b, c
+    end
+
+    function Frame:GetName() return self.name end
+    function Frame:GetAttribute(k) return self.attributes[k] end
+    function Frame:SetAttribute(k, v)
+        assert(not locked(), "attribute set in combat: " .. k)
+        self.attributes[k] = v
+        if self == SecureStateDriverManager and k == "updatetime" and v then w.throttle = v end
+        local code = self.attributes._onattributechanged
+        if code and k:sub(1, 1) ~= "_" then run(code, "self, name, value", self, k, v) end
+    end
+    function Frame:GetFrameRef(k) return self.attributes["frameref-" .. k] end
+    function Frame:RunAttribute(k, ...) return run(assert(self.attributes[k], k), "self", self, ...) end
+    function Frame:IsProtected() return true end
+    function Frame:IsShown() return self.shown end
+    function Frame:Show() self.shown = true end
+    function Frame:Hide() self.shown = false end
+    function Frame:SetShown(v) self.shown = v and true or false end
+    function Frame:IsVisible() return self.shown end
+    function Frame:SetScript(k, f) self.scripts[k] = f end
+    function Frame:SetTexture(t) self.texture = t end
+    function Frame:GetEffectiveScale() return 1 end
+    function Frame:GetFrameLevel() return 1 end
+    function Frame:ClearBinding(key) w.bindings[key] = nil end
+    function Frame:SetBindingClick(_, key, name) w.bindings[key] = name end
+    function Frame:SetBinding(_, key, command) w.bindings[key] = "cmd:" .. command end
+    local function new(name)
+        local f = setmetatable({ name = name, attributes = {}, scripts = {}, shown = true }, Frame)
+        if name then _G[name] = f end
+        return f
+    end
+    function Frame:CreateTexture() return new() end
+    Frame.CreateMaskTexture, Frame.CreateFontString, Frame.CreateAnimationGroup, Frame.CreateAnimation =
+        Frame.CreateTexture, Frame.CreateTexture, Frame.CreateTexture, Frame.CreateTexture
+
+    function InCombatLockdown() return w.combat end
+    function GetTime() return w.now end
+    function wipe(t) for k in pairs(t) do t[k] = nil end end
+    UIParent = new("UIParent")
+    SecureStateDriverManager = new("SecureStateDriverManager")
+    function SecureHandlerSetFrameRef(f, k, ref) f:SetAttribute("frameref-" .. k, ref) end
+    function SecureHandlerWrapScript(f, _, owner, code) f.wrap, f.owner = code, owner end
+    function SecureHandlerExecute(f, code)
+        assert(not locked(), "executed in combat")
+        run(code, "self", f)
+    end
+    function RegisterAttributeDriver(f, k, v)
+        assert(not locked(), "driver in combat")
+        drivers[k] = { f, tonumber(v) }
+        if f:GetAttribute(k) ~= tonumber(v) then f:SetAttribute(k, tonumber(v)) end
+    end
+    function UnregisterAttributeDriver(_, k) drivers[k] = nil end
+    function ClearOverrideBindings() assert(not locked()) wipe(w.bindings) end
+    function SetOverrideBindingClick(_, _, key, name) assert(not locked()) w.bindings[key] = name end
+
+    -- The game's bar: 32 places a page, 4 of them its own
+    GamepadActionBarBindingUtil = { GetGamepadStorageSlotIndexFromPageAndPageUnitSlotID = function(page, id)
+        return 1000 + (page - 1) * 28 + id
+    end }
+    local bars, native = {}, {}
+    for i, bar in ipairs({ "left", "right" }) do
+        bars[bar .. "Bar"] = new()
+        for key, n in pairs(BAR) do
+            local b = new("Game_" .. bar .. "_" .. key)
+            b.id = 4 + (i - 1) * 8 + n
+            function b:GetGamepadPageUnitSlotID() return self.id end
+            native["bar:" .. bar .. ":" .. key] = b
+        end
+    end
+    for key in pairs(BAR) do
+        local b = new("Game_top_" .. key)
+        b.collapsed = false
+        native["bar:top:" .. key] = b
+    end
+    GamepadMainActionBarFrame = new()
+    GamepadMainActionBarFrame.PageUnit = { actionBars = bars }
+
+    local INPUTS = {}
+    for key, pad in pairs(PAD) do INPUTS[#INPUTS + 1] = { id = key:upper(), key = pad, bar = key } end
+    INPUTS[#INPUTS + 1] = { id = "R3", key = "PADRSTICK" }
+    local BY_ID = {}
+    for _, i in ipairs(INPUTS) do BY_ID[i.id] = i end
+    local CK = { NewFrame = function(_, name) return new(name) end, Plain = function(v) return v end,
+        db = { settings = { features = features, modules = { mapping = true } } },
+        SetGlyph = function(_, tex, id) tex.glyph = id end, GlyphStyle = function() end,
+        Range = { ActionOutOfRange = function() return false end, UsableColor = function() return 1, 1, 1 end },
+        Paddles = { NativeButton = function(_, a) return native[a] end, LiveButton = function(_, a) return native[a] end,
+            CompactBar = function() return w.compact end, ApplyCooldown = function() end, SetIcon = function() end } }
+    CK.Mapping = { INPUTS = INPUTS, BY_ID = BY_ID, LAYER_BAR = { [""] = "top", LT = "left", RT = "right", LTRT = "bottom" },
+        taken = {}, relayBars = {}, routers = {},
+        TriggerModifier = function(_, key) return mods[key] end,
+        GameWindow = function() return false end, WheelOpen = function() return false end, CoreActive = function() return true end,
+        Combo = function(_, input, layer) return layer .. "+" .. input.key end,
+        BindingOf = function() end, IsRouter = function() return false end, GetReplaced = function() end,
+        NativeBarButton = function(_, input, layer) return native["bar:" .. CK.Mapping.LAYER_BAR[layer] .. ":" .. input.bar] end,
+        BarAction = function(_, input, layer) return "bar:" .. CK.Mapping.LAYER_BAR[layer] .. ":" .. input.bar end,
+        BarRelay = function(id) return "relay of " .. id end,
+        padIndex = function(b) return b end, ActionIcon = function(_, a) return a end }
+    function CK.Paddles:NativeSlot(action)
+        local bar, key, page = action:match("^bar:(%a+):(%a+):(%d+)$")
+        return page and CK.Toggle:PagedSlot(bar, key, tonumber(page)) or nil
+    end
+    assert(loadfile("Toggle.lua"))("EasyController", CK)
+    local T = CK.Toggle
+    w.T, w.CK = T, CK
+
+    local function pass()
+        w.timer = w.throttle
+        for k, d in pairs(drivers) do
+            if d[1]:GetAttribute(k) ~= d[2] then
+                w.secure = w.secure + 1
+                d[1]:SetAttribute(k, d[2])
+                w.secure = w.secure - 1
+            end
+        end
+    end
+    function w:wait(seconds)
+        for _ = 1, math.floor(seconds * 100 + 0.5) do
+            w.now, w.timer = w.now + 0.01, w.timer - 0.01
+            if w.timer <= 1e-9 then pass() end
+        end
+    end
+    function w:key(key, down)
+        w.pad[key] = down or nil
+        local name = w.bindings[key]
+        local b = name and _G[name]
+        if b then
+            if b.scripts.PreClick then b.scripts.PreClick(b, "LeftButton", down) end
+            local go = b.wrap and run(b.wrap, "self, button, down, owner", b, "LeftButton", down, b.owner)
+            if go ~= false and down then
+                w.cast[#w.cast + 1] = b:GetAttribute("type") == "action" and b:GetAttribute("action") or b:GetAttribute("clickbutton")
+            end
+        end
+        -- A modifier changed: the manager's next pass now
+        if mods[key] then w.timer = 0 end
+        w:wait(0.01)
+    end
+    function w:tap(key, held) w:key(key, true) w:wait(held or 0.05) w:key(key, false) end
+    function w:press(key) w:key(key, true) w:key(key, false) return w.cast[#w.cast] end
+    function w:layer() return T:Layer() .. (T:Doubled() and "2" or "") end
+    w.locked = locked
+    T:Apply()
+    return w
+end
+
+local LT, RT = "PADLTRIGGER", "PADRTRIGGER"
+local SETUPS = { {}, { [LT] = "SHIFT", [RT] = "ALT" } }
+-- Left bar, A: place 4 + 6 = 10; right bar: 18
+local LEFT_A, RIGHT_A = 1000 + 28 + 10, 1000 + 28 + 18
+
+for _, mods in ipairs(SETUPS) do
+    for _, combat in ipairs({ false, true }) do
+        local name = (mods[LT] and "modifiers" or "plain") .. (combat and ", combat" or "")
+
+        -- Double tap only: held as the game does, twice for the other page
+        local w = fixture({ doubleTap = true }, mods)
+        w.combat = combat
+        w:key(LT, true)
+        equal(w:layer(), "LT", name)
+        equal(w:press("PAD1"), "relay of bar:left:a", name)
+        w:key(LT, false)
+        equal(w:layer(), "", name .. " let go")
+        equal(w.bindings.PAD1, nil, name .. " the game's key back")
+        w:key(LT, true)
+        equal(w:layer(), "LT", name .. ": used with a button is no tap")
+        w:key(LT, false)
+        w:wait(1)
+        equal(w.throttle, 0.2, name .. ": the manager's pace back")
+
+        for _, side in ipairs({ { LT, "LT2", LEFT_A }, { RT, "RT2", RIGHT_A } }) do
+            w:tap(side[1])
+            equal(w:layer(), "", name)
+            w:wait(0.08)
+            w:key(side[1], true)
+            equal(w:layer(), side[2], name)
+            equal(w:press("PAD1"), side[3], name)
+            w:wait(1)
+            equal(w:layer(), side[2], name .. ": as long as it is held")
+            equal(w:press("PAD1"), side[3], name)
+            w:key(side[1], false)
+            equal(w:layer(), "", name)
+            w:wait(1)
+        end
+
+        -- Too slow
+        w:tap(LT)
+        w:wait(0.55)
+        w:key(LT, true)
+        equal(w:layer(), "LT", name .. ": too slow")
+        w:key(LT, false)
+        w:wait(1)
+        -- LT then RT: no double tap
+        w:tap(LT)
+        w:key(RT, true)
+        equal(w:layer(), "RT", name)
+        w:key(RT, false)
+        w:wait(1)
+        -- The other trigger during it: the bottom bar, then nothing left on
+        w:tap(LT)
+        w:key(LT, true)
+        w:key(RT, true)
+        equal(w:layer(), "LTRT", name)
+        w:key(LT, false)
+        w:key(RT, false)
+        equal(w:layer(), "", name)
+        w:wait(1)
+        -- With a shoulder (the game's class actions): no tap
+        w.pad.PADLSHOULDER = true
+        w:tap(LT)
+        w.pad.PADLSHOULDER = nil
+        w:key(LT, true)
+        equal(w:layer(), "LT", name .. ": shoulder")
+        w:key(LT, false)
+        w:wait(1)
+        equal(w.throttle, 0.2, name)
+
+        -- With the toggle: the page stays on, one press puts it off
+        w = fixture({ doubleTap = true, triggerToggle = true, doubleTapPage = 3 }, mods)
+        w.combat = combat
+        w:tap(LT)
+        equal(w:layer(), "LT", name .. " toggle")
+        w:tap(LT)
+        equal(w:layer(), "LT2", name .. " toggle")
+        equal(w:press("PAD1"), LEFT_A + 28, name .. " page 3")
+        w:wait(1)
+        w:key(RT, true)
+        equal(w:layer(), "RT", name .. " toggle, RT held")
+        w:press("PAD1")
+        w:key(RT, false)
+        equal(w:layer(), "LT2", name .. " toggle, RT used")
+        w:wait(1)
+        w:tap(LT)
+        equal(w:layer(), "", name .. " toggle off")
+        w:wait(1)
+        w:tap(LT)
+        w:tap(LT)
+        w.combat = false
+        w.T:Release()
+        equal(w:layer(), "", name .. " toggle, combat over")
+
+        -- The toggle alone, as before
+        w = fixture({ triggerToggle = true }, mods)
+        w.combat = combat
+        w:tap(LT)
+        equal(w:layer(), "LT", name .. " toggle alone")
+        w:tap(LT)
+        equal(w:layer(), "", name .. " toggle alone")
+        w:tap(LT)
+        w:tap(RT)
+        equal(w:layer(), "LTRT", name .. " toggle alone")
+        equal(w.throttle, 0.2, name .. " toggle alone: no clock")
+    end
+end
+
+-- How long it has, whenever the first press falls between two passes
+for i, mods in ipairs(SETUPS) do
+    for _, window in ipairs({ 200, 300, 500 }) do
+        local low, high = math.huge, 0
+        for phase = 0, 19 do
+            local gap = 0.06
+            while true do
+                local w = fixture({ doubleTap = true, doubleTapWindow = window }, mods)
+                w:wait(phase / 100)
+                w:key(LT, true)
+                w:wait(0.04)
+                w:key(LT, false)
+                w:wait(gap - 0.06)
+                w:key(LT, true)
+                if w:layer() ~= "LT2" then break end
+                gap = gap + 0.01
+            end
+            low, high = math.min(low, gap), math.max(high, gap)
+        end
+        print(string.format("%s, %d ms: the second press counts up to %d-%d ms", i == 1 and "plain" or "modifiers", window, low * 1000 - 10, high * 1000 - 10))
+        assert(low * 1000 >= window - 75 and high * 1000 <= window + 190, "window")
+    end
+end
+
+-- What shows: the page's own icons, on both layouts
+for _, compact in ipairs({ true, false }) do
+    local w = fixture({ doubleTap = true }, SETUPS[1])
+    w.compact = compact
+    w.CK.db.settings.gameGlyphs = false
+    local slots = w.T.view.slots
+    w:key(RT, true)
+    w.T:Draw()
+    equal(slots.a.icon.texture, "bar:right:a")
+    w:key(RT, false)
+    w:key(RT, true)
+    w.T:Draw()
+    equal(slots.a.icon.texture, "bar:right:a:2")
+    w:key(RT, false)
+    w.T:Draw()
+    equal(slots.a:IsShown(), false)
+end
+print("test_toggle: ok")

@@ -30,17 +30,18 @@ R.InRange = inRange
 
 -- The game's colour for a slot (usable, not enough mana, unusable), given
 -- back once a button is in range again
-local function usableColor(icon, slot)
+local function usableRGB(slot)
     local isUsable = C_ActionBar and C_ActionBar.IsUsableAction or IsUsableAction
     local usable, noMana = true, false
     if isUsable and slot then usable, noMana = isUsable(slot) end
-    if usable then
-        icon:SetVertexColor(1, 1, 1)
-    elseif noMana then
-        icon:SetVertexColor(0.5, 0.5, 1)
-    else
-        icon:SetVertexColor(0.4, 0.4, 0.4)
-    end
+    if usable then return 1, 1, 1 end
+    if noMana then return 0.5, 0.5, 1 end
+    return 0.4, 0.4, 0.4
+end
+R.UsableColor = usableRGB
+
+local function usableColor(icon, slot)
+    icon:SetVertexColor(usableRGB(slot))
 end
 
 -- The game's bar buttons: each bar's, and the stance bar's in their place

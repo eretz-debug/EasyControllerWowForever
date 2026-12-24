@@ -89,6 +89,9 @@ local DEFAULTS = {
         -- A trigger pressed alone switches its bar (Toggle.lua); back to the
         -- top bar when leaving combat
         triggerToggle = false, toggleCombatRelease = true,
+        -- A trigger double tapped: its bar of the game's page 2 or 3
+        -- (Toggle.lua); the second press within this time (ms)
+        doubleTap = false, doubleTapPage = 2, doubleTapWindow = 300,
         -- The game's red messages at a key press: their text hidden, their
         -- voice silenced, the useful ones kept (QuietErrors.lua)
         hideErrorText = false, muteErrorVoice = false,

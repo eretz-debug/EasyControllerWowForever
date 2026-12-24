@@ -18,6 +18,12 @@ local _, CK = ...
 -- showing its top bar, so the bar on's icons are drawn over it, each on the
 -- icon of the game's button. With the option off, nothing of this is made
 -- or bound.
+--
+-- Double tap (Home > Gamepad, off by default, with or without the toggle): a
+-- trigger tapped then pressed again at once puts on the same bar of another
+-- page of the game's (page 2 or 3), while it is held; with the toggle, let
+-- go alone, it stays on. Filled as any page of the game's bar, by turning to
+-- it. For the paddles and the other buttons the layer stays the trigger's.
 local T = {}
 CK.Toggle = T
 
@@ -27,10 +33,31 @@ local PREFIXES = { "", "SHIFT-", "CTRL-", "ALT-", "CTRL-SHIFT-", "ALT-SHIFT-", "
 local TRIGGERS = { LT = "PADLTRIGGER", RT = "PADRTRIGGER" }
 local LAYERS = { "LT", "RT", "LTRT" }
 
--- On, in the Gamepad extras module
-function T:On()
+-- A trigger pressed alone switches its bar
+function T:Toggling()
     local s = CK.db and settings()
     return s and s.features.triggerToggle == true and s.modules.mapping and true or false
+end
+
+-- A trigger double tapped: its bar of another page
+function T:Doubling()
+    local s = CK.db and settings()
+    return s and s.features.doubleTap == true and s.modules.mapping and true or false
+end
+
+-- The triggers ours, for one or the other (in the Gamepad extras module)
+function T:On()
+    return self:Toggling() or self:Doubling()
+end
+
+-- The page a double tap shows (the game has 3), and how long after the first
+-- press the second one still counts (ms)
+T.DOUBLE_WINDOWS = { 200, 250, 300, 350, 400, 500 }
+function T:DoublePage()
+    return settings().features.doubleTapPage == 3 and 3 or 2
+end
+function T:DoubleWindow()
+    return math.max(200, math.min(500, tonumber(settings().features.doubleTapWindow) or 300))
 end
 
 ---------------------------------------------------------------------------
@@ -50,8 +77,11 @@ local TRIGGER = [[
         owner:SetAttribute("ck-held-LT", nil)
         owner:SetAttribute("ck-held-RT", nil)
         owner:SetAttribute("ck-both", nil)
+        owner:SetAttribute("ck-double", nil)
+        owner:SetAttribute("ck-tap", nil)
         return false
     end
+    local toggling = owner:GetAttribute("ck-toggling")
     local t = self:GetAttribute("ck-trigger")
     local other = t == "LT" and "RT" or "LT"
     local state = GetGamePadState()
@@ -65,25 +95,108 @@ local TRIGGER = [[
     if down then
         owner:SetAttribute("ck-held-" .. t, true)
         owner:SetAttribute("ck-used-" .. t, withShoulder and true or nil)
-        if owner:GetAttribute("ck-held-" .. other) then owner:SetAttribute("ck-both", true) end
+        local tapped = owner:GetAttribute("ck-tap") == t and not withShoulder
+        owner:SetAttribute("ck-tap", nil)
+        owner:SetAttribute("ck-timing", nil)
+        if owner:GetAttribute("ck-held-" .. other) then
+            owner:SetAttribute("ck-both", true)
+            owner:SetAttribute("ck-double", nil)
+        elseif tapped then
+            owner:SetAttribute("ck-double", t)
+            owner:SetAttribute("ck-on-LT", nil)
+            owner:SetAttribute("ck-on-RT", nil)
+            owner:SetAttribute("ck-on-double", nil)
+        elseif owner:GetAttribute("ck-doubling") and not withShoulder then
+            owner:SetAttribute("ck-timing", t)
+            owner:GetFrameRef("ck-clock"):RunAttribute("ck-start", self:GetAttribute("ck-mod"))
+        end
     else
+        local double = owner:GetAttribute("ck-double") == t
+        if double then owner:SetAttribute("ck-double", nil) end
         owner:SetAttribute("ck-held-" .. t, nil)
         if withShoulder then owner:SetAttribute("ck-used-" .. t, true) end
         if owner:GetAttribute("ck-both") then
             if not owner:GetAttribute("ck-held-" .. other) then
                 owner:SetAttribute("ck-both", nil)
-                if not owner:GetAttribute("ck-used-" .. t) and not owner:GetAttribute("ck-used-" .. other) then
+                if toggling and not owner:GetAttribute("ck-used-" .. t) and not owner:GetAttribute("ck-used-" .. other) then
+                    owner:SetAttribute("ck-on-double", nil)
                     local bottom = owner:GetAttribute("ck-on-LT") and owner:GetAttribute("ck-on-RT")
                     owner:SetAttribute("ck-on-LT", not bottom or nil)
                     owner:SetAttribute("ck-on-RT", not bottom or nil)
                 end
             end
         elseif not owner:GetAttribute("ck-used-" .. t) then
-            owner:SetAttribute("ck-on-" .. t, not owner:GetAttribute("ck-on-" .. t) or nil)
+            if double then
+                if toggling then owner:SetAttribute("ck-on-double", t) end
+            else
+                if toggling then
+                    -- Its double page on: this press puts it off
+                    local was = owner:GetAttribute("ck-on-double")
+                    owner:SetAttribute("ck-on-double", nil)
+                    if was ~= t then owner:SetAttribute("ck-on-" .. t, not owner:GetAttribute("ck-on-" .. t) or nil) end
+                end
+                -- A tap, if the time isn't over: pressed again in it, a double one
+                if owner:GetAttribute("ck-timing") == t then
+                    owner:SetAttribute("ck-tap", t)
+                    if self:GetAttribute("ck-mod") then owner:GetFrameRef("ck-clock"):RunAttribute("ck-more") end
+                end
+            end
         end
     end
     owner:RunAttribute("ck-apply")
     return false
+]]
+
+-- The time a double tap has, in a fight too. Secure code has no clock: the
+-- game's state driver manager sets "ck-tick" to 1 on each of its passes, put
+-- back to 0 here while a tap is timed. Its passes (every 0.2 s) are asked
+-- closer together for that time only, and as they were after. A trigger that
+-- is a modifier makes a pass of its own, pressed and let go: one more each.
+-- Of the others, the first pass may be up to 0.2 s away: that much longer
+-- at most, never much shorter.
+local TICK = 0.05
+local CLOCK_START = [[
+    local mod = ...
+    local manager = self:GetFrameRef("ck-manager")
+    local tick, every = self:GetAttribute("ck-every"), 0.2
+    if manager then
+        every = tonumber(manager:GetAttribute("updatetime")) or 0.2
+        if every > tick then
+            self:SetAttribute("ck-before", every)
+            manager:SetAttribute("updatetime", tick)
+            every = tick
+        end
+    end
+    if every < 0.01 then every = 0.01 end
+    self:SetAttribute("ck-left", max(1, ceil(self:GetAttribute("ck-window") / every) + (mod and 1 or 0)))
+    self:SetAttribute("ck-tick", 0)
+]]
+local CLOCK_MORE = [[
+    local left = self:GetAttribute("ck-left")
+    if left then self:SetAttribute("ck-left", left + 1) end
+]]
+local CLOCK_STOP = [[
+    self:SetAttribute("ck-left", nil)
+    local before, manager = self:GetAttribute("ck-before"), self:GetFrameRef("ck-manager")
+    self:SetAttribute("ck-before", nil)
+    -- (another addon's own pace since: left)
+    if before and manager and manager:GetAttribute("updatetime") == self:GetAttribute("ck-every") then
+        manager:SetAttribute("updatetime", before)
+    end
+]]
+local CLOCK_TICK = [[
+    if name ~= "ck-tick" or value ~= 1 then return end
+    local left = self:GetAttribute("ck-left")
+    if not left then return end
+    if left > 1 then
+        self:SetAttribute("ck-left", left - 1)
+        self:SetAttribute("ck-tick", 0)
+        return
+    end
+    self:RunAttribute("ck-stop")
+    local header = self:GetFrameRef("ck-header")
+    header:SetAttribute("ck-tap", nil)
+    header:SetAttribute("ck-timing", nil)
 ]]
 
 -- A key pressed while a bar is on: the triggers held were used
@@ -98,10 +211,17 @@ local APPLY = [[
     local both = self:GetAttribute("ck-both")
     local lt = self:GetAttribute("ck-on-LT") or self:GetAttribute("ck-held-LT") or both
     local rt = self:GetAttribute("ck-on-RT") or self:GetAttribute("ck-held-RT") or both
+    -- A double tap's page: held, or left on (the other trigger held: not it)
+    local double = not both and self:GetAttribute("ck-double") or nil
+    local on = self:GetAttribute("ck-on-double")
+    if on and not double and not both and not self:GetAttribute("ck-held-" .. (on == "LT" and "RT" or "LT")) then double = on end
+    if double then lt, rt = double == "LT", double == "RT" end
     local layer = (lt and "LT" or "") .. (rt and "RT" or "")
     self:SetAttribute("ck-layer", layer)
-    if layer == self:GetAttribute("ck-bound") then return end
-    self:SetAttribute("ck-bound", layer)
+    self:SetAttribute("ck-doubled", double)
+    local bound = layer .. (double and "2" or "")
+    if bound == self:GetAttribute("ck-bound") then return end
+    self:SetAttribute("ck-bound", bound)
     -- The paddles whose keys change with the layer (Mapping.lua)
     local paddles = self:GetFrameRef("ck-paddles")
     if paddles and paddles:GetAttribute("ck-toggle") then
@@ -115,6 +235,8 @@ local APPLY = [[
         local key, slot = self:GetAttribute("ck-key-" .. i), self:GetAttribute("ck-slot-" .. i)
         local kind = self:GetAttribute("ck-" .. layer .. "-" .. slot .. "-t")
         local value = self:GetAttribute("ck-" .. layer .. "-" .. slot)
+        local paged = double and self:GetAttribute("ck-" .. layer .. "2-" .. slot)
+        if paged then kind, value = "click", paged end
         if kind == "click" then
             self:SetBindingClick(true, key, value)
         elseif kind == "cmd" then
@@ -137,7 +259,71 @@ function T:Build()
         b:Hide()
         self.triggers[t] = b
     end
-    self.relays = {}
+    self.relays, self.paged = {}, {}
+    local c = CK.NewFrame("Frame", "ControllerKeyboardToggleClock", UIParent, "SecureHandlerAttributeTemplate")
+    c:SetAttribute("ck-every", TICK)
+    c:SetAttribute("ck-window", 0.3)
+    c:SetAttribute("ck-start", CLOCK_START)
+    c:SetAttribute("ck-more", CLOCK_MORE)
+    c:SetAttribute("ck-stop", CLOCK_STOP)
+    SecureHandlerSetFrameRef(c, "ck-header", h)
+    SecureHandlerSetFrameRef(h, "ck-clock", c)
+    -- (not to be had: its passes as they are, every 0.2 s)
+    local manager = SecureStateDriverManager
+    if manager and manager.IsProtected and manager:IsProtected() then
+        pcall(SecureHandlerSetFrameRef, c, "ck-manager", manager)
+    end
+    c:SetAttribute("_onattributechanged", CLOCK_TICK)
+    self.clock = c
+end
+
+-- The clock's passes only while the double tap is on
+function T:SetClock(on)
+    local c = self.clock
+    if on then c:SetAttribute("ck-window", self:DoubleWindow() / 1000) end
+    if self.ticking == on then return end
+    self.ticking = on
+    if on then
+        RegisterAttributeDriver(c, "ck-tick", "1")
+    else
+        SecureHandlerExecute(c, [[ self:RunAttribute("ck-stop") ]])
+        UnregisterAttributeDriver(c, "ck-tick")
+    end
+end
+
+-- The slot a double tap's page has under a button of a trigger's bar ("left"
+-- or "right"), as the game counts it
+function T:PagedSlot(bar, key, page)
+    local util = GamepadActionBarBindingUtil
+    local native = CK.Paddles:NativeButton("bar:" .. bar .. ":" .. key)
+    local id = native and native.GetGamepadPageUnitSlotID and native:GetGamepadPageUnitSlotID()
+    local get = util and util.GetGamepadStorageSlotIndexFromPageAndPageUnitSlotID
+    local slot = get and type(id) == "number" and get(page, id)
+    return type(slot) == "number" and slot > 0 and slot or nil
+end
+
+-- A button running that slot, the trigger held told
+function T:PagedButton(t, input, slot)
+    local id = t .. input.id
+    local b = self.paged[id]
+    if not b then
+        b = CK.NewFrame("Button", "ControllerKeyboardTogglePage" .. id, nil, "SecureActionButtonTemplate")
+        b:RegisterForClicks("AnyDown", "AnyUp")
+        b:SetAttribute("useOnKeyDown", true)
+        b:SetAttribute("type", "action")
+        b:SetAttribute("typerelease", "actionrelease")
+        -- (the slot itself, never the mouse and keyboard bar's page added)
+        b:SetAttribute("actionpage", 1)
+        b.ckInput = input.id
+        b:SetScript("PreClick", function(btn, _, down)
+            if down ~= false then T:Pressed(btn.ckInput) end
+        end)
+        SecureHandlerWrapScript(b, "OnClick", self.header, RELAY)
+        b:Hide()
+        self.paged[id] = b
+    end
+    b:SetAttribute("action", slot)
+    return b
 end
 
 -- A relay: "/click" the target on the press, the triggers held told. The
@@ -246,11 +432,19 @@ function T:Apply()
     h:SetAttribute("ck-held-LT", nil)
     h:SetAttribute("ck-held-RT", nil)
     h:SetAttribute("ck-both", nil)
+    h:SetAttribute("ck-double", nil)
+    h:SetAttribute("ck-tap", nil)
+    h:SetAttribute("ck-timing", nil)
     self.keys = {}
-    if not self:On() then
+    local toggling, doubling = self:Toggling(), self:Doubling()
+    h:SetAttribute("ck-toggling", toggling or nil)
+    h:SetAttribute("ck-doubling", doubling or nil)
+    self:SetClock(doubling)
+    if not toggling then
         h:SetAttribute("ck-on-LT", nil)
         h:SetAttribute("ck-on-RT", nil)
     end
+    if not (toggling and doubling) then h:SetAttribute("ck-on-double", nil) end
     -- What shows: only while the option is on
     if self:On() and not self.view then self:BuildView() end
     if self.view then self.view:SetShown(self:On()) end
@@ -258,6 +452,7 @@ function T:Apply()
     if self.view and not self:On() then self:ShowGame() end
     if not (self:On() and M:CoreActive()) then
         h:SetAttribute("ck-layer", "")
+        h:SetAttribute("ck-doubled", nil)
         h:SetAttribute("ck-n", 0)
         self:Refs(false)
         return
@@ -267,6 +462,10 @@ function T:Apply()
         if input.key and not (input.layer or input.paddle) then
             slot = slot + 1
             for _, layer in ipairs(LAYERS) do self:SetTarget(slot, input, layer) end
+            for t in pairs(TRIGGERS) do
+                local paged = doubling and input.bar and self:PagedSlot(M.LAYER_BAR[t], input.bar, self:DoublePage())
+                h:SetAttribute("ck-" .. t .. "2-" .. slot, paged and self:PagedButton(t, input, paged):GetName() or nil)
+            end
             for _, prefix in ipairs(PREFIXES) do
                 n = n + 1
                 h:SetAttribute("ck-key-" .. n, prefix .. input.key)
@@ -288,6 +487,7 @@ function T:Apply()
     end
     self.live = true
     for t, key in pairs(TRIGGERS) do
+        self.triggers[t]:SetAttribute("ck-mod", M:TriggerModifier(key) and true or nil)
         for _, prefix in ipairs(PREFIXES) do
             SetOverrideBindingClick(h, true, prefix .. key, self.triggers[t]:GetName(), "LeftButton")
         end
@@ -343,11 +543,18 @@ function T:Layer()
     return self.header:GetAttribute("ck-layer") or ""
 end
 
+-- "LT" or "RT": that trigger's double tap page on, held or left on; else nil
+function T:Doubled()
+    if not (self.header and self:Doubling()) then return nil end
+    return self.header:GetAttribute("ck-doubled")
+end
+
 -- Leaving combat: back to the top bar (option)
 function T:Release()
     if not (self.header and self:On()) or InCombatLockdown() then return end
     self.header:SetAttribute("ck-on-LT", nil)
     self.header:SetAttribute("ck-on-RT", nil)
+    self.header:SetAttribute("ck-on-double", nil)
     SecureHandlerExecute(self.header, [[self:RunAttribute("ck-apply")]])
 end
 
@@ -592,6 +799,8 @@ end
 -- game's ring, the count, the cooldown
 local function paint(s, over, action, tinted)
     local P = CK.Paddles
+    -- A double tap's page ("bar:left:a:2"): on none of the game's buttons
+    local paged = action:find("^bar:%a+:%a+:%d+$") ~= nil
     local normal = over.GetNormalTexture and over:GetNormalTexture()
     local atlas = normal and normal.GetAtlas and normal:GetAtlas()
     if atlas then s.frame:SetAtlas(atlas) end
@@ -618,7 +827,9 @@ local function paint(s, over, action, tinted)
     s.icon:SetShown(icon ~= nil)
     -- The game's tint of its icon, on ours (the action is the button's own)
     local r, g, b = 1, 1, 1
-    if tinted and action:find("^bar:") and over.icon and over.icon.GetVertexColor then
+    if paged then
+        r, g, b = CK.Range.UsableColor(P:NativeSlot(action))
+    elseif tinted and action:find("^bar:") and over.icon and over.icon.GetVertexColor then
         local cr, cg, cb = over.icon:GetVertexColor()
         if type(cr) == "number" and type(cg) == "number" and type(cb) == "number" then r, g, b = cr, cg, cb end
     end
@@ -654,7 +865,7 @@ end
 
 -- The game's active look given to the bar on: its buttons large, the top
 -- bar's small, the game's own of both invisible
-function T:DrawActive(layer, bar)
+function T:DrawActive(layer, bar, page)
     local v = self.view
     local P = CK.Paddles
     local keep = {}
@@ -664,7 +875,8 @@ function T:DrawActive(layer, bar)
             local over = P:LiveButton("bar:" .. which .. ":" .. key)
             if over and over:IsVisible() then
                 local input = byBar()[key]
-                local action = input and CK.Mapping:GetReplaced(input.id, l) or ("bar:" .. which .. ":" .. key)
+                local action = page and which == bar and ("bar:" .. bar .. ":" .. key .. ":" .. page)
+                    or input and CK.Mapping:GetReplaced(input.id, l) or ("bar:" .. which .. ":" .. key)
                 place(s, over, to)
                 paint(s, over, action, true)
                 self:HideGame(over, keep)
@@ -768,6 +980,8 @@ function T:Draw()
     local bar = layer ~= "" and CK.Mapping.LAYER_BAR[layer]
     local frame = bar and barFrame(bar)
     local compact = CK.Paddles.CompactBar()
+    -- A double tap: that bar's buttons on its page
+    local page = self:Doubled() and self:DoublePage() or nil
     -- Every bar shown, the game showing the top bar as its active one (no
     -- trigger really held): ours
     local topA = CK.Paddles:NativeButton("bar:top:a")
@@ -780,7 +994,7 @@ function T:Draw()
     if k and k > 0 and math.abs((v:GetScale() or 1) - k) > 0.001 then v:SetScale(k) end
     if frame and not compact and gameTop then
         v.trigger:Hide()
-        self:DrawActive(layer, bar)
+        self:DrawActive(layer, bar, page)
         self:Halo(layer)
         return
     end
@@ -793,12 +1007,13 @@ function T:Draw()
         v.trigger:Hide()
         return
     end
-    self:DrawTrigger(layer)
+    self:DrawTrigger(layer, page ~= nil)
     local P = CK.Paddles
     for key, s in pairs(v.slots) do
         local over = P:NativeButton("bar:top:" .. key)
         local input = byBar()[key]
-        local action = input and CK.Mapping:GetReplaced(input.id, layer) or ("bar:" .. bar .. ":" .. key)
+        local action = page and ("bar:" .. bar .. ":" .. key .. ":" .. page)
+            or input and CK.Mapping:GetReplaced(input.id, layer) or ("bar:" .. bar .. ":" .. key)
         if over and over:IsVisible() then
             s:ClearAllPoints()
             s:SetAllPoints(iconArea(over))
@@ -816,8 +1031,8 @@ function T:Draw()
 end
 
 -- Where the game puts its trigger icon for that bar (its own, hidden with
--- the bar), else under the top bar it is drawn over
-function T:DrawTrigger(layer)
+-- the bar), else under the top bar it is drawn over. Double tapped: twice
+function T:DrawTrigger(layer, double)
     local t = self.view.trigger
     local unit = GamepadMainActionBarFrame and GamepadMainActionBarFrame.PageUnit
     local game = unit and unit[GAME_TRIGGER_ICON[layer] or ""]
@@ -840,7 +1055,7 @@ function T:DrawTrigger(layer)
     t:Show()
     -- The glyphs set again only when the bar or the button style changes
     local st = CK.db.settings
-    local key = layer .. "|" .. tostring(CK:GlyphStyle()) .. "|" .. tostring(st.gameGlyphs)
+    local key = layer .. (double and "2" or "") .. "|" .. tostring(CK:GlyphStyle()) .. "|" .. tostring(st.gameGlyphs)
     if t.drawn == key then return end
     t.drawn = key
     local both = layer == "LTRT"
@@ -855,12 +1070,17 @@ function T:DrawTrigger(layer)
         t.plus:SetPoint("LEFT", t.first, "RIGHT", PLUS_GAP, 0)
         t.second:SetPoint("LEFT", t.plus, "RIGHT", PLUS_GAP, 0)
         CK:SetGlyph(t.second, "RT")
+    elseif double then
+        t:SetWidth(TRIGGER_SIZE * 2)
+        t.first:SetPoint("LEFT")
+        t.second:SetPoint("LEFT", t.first, "RIGHT")
+        CK:SetGlyph(t.second, layer)
     else
         t:SetWidth(TRIGGER_SIZE)
         t.first:SetPoint("CENTER")
     end
     t.plus:SetShown(both)
-    t.second:SetShown(both)
+    t.second:SetShown(both or double and true or false)
 end
 
 ---------------------------------------------------------------------------
