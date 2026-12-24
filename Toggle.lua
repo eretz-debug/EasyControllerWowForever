@@ -99,8 +99,13 @@ local TRIGGER = [[
         owner:SetAttribute("ck-tap", nil)
         owner:SetAttribute("ck-timing", nil)
         if owner:GetAttribute("ck-held-" .. other) then
-            owner:SetAttribute("ck-both", true)
-            owner:SetAttribute("ck-double", nil)
+            -- Held only (no toggle): the bar follows the triggers held, as
+            -- the game's does, RT let go: LT's again (reported: the bottom
+            -- bar stayed until both were)
+            if toggling then
+                owner:SetAttribute("ck-both", true)
+                owner:SetAttribute("ck-double", nil)
+            end
         elseif tapped then
             owner:SetAttribute("ck-double", t)
             owner:SetAttribute("ck-on-LT", nil)
@@ -213,6 +218,7 @@ local APPLY = [[
     local rt = self:GetAttribute("ck-on-RT") or self:GetAttribute("ck-held-RT") or both
     -- A double tap's page: held, or left on (the other trigger held: not it)
     local double = not both and self:GetAttribute("ck-double") or nil
+    if double and self:GetAttribute("ck-held-" .. (double == "LT" and "RT" or "LT")) then double = nil end
     local on = self:GetAttribute("ck-on-double")
     if on and not double and not both and not self:GetAttribute("ck-held-" .. (on == "LT" and "RT" or "LT")) then double = on end
     if double then lt, rt = double == "LT", double == "RT" end

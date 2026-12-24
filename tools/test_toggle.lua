@@ -95,7 +95,7 @@ local function fixture(features, mods)
         return 1000 + (page - 1) * 28 + id
     end }
     local bars, native = {}, {}
-    for i, bar in ipairs({ "left", "right" }) do
+    for i, bar in ipairs({ "left", "right", "bottom" }) do
         bars[bar .. "Bar"] = new()
         for key, n in pairs(BAR) do
             local b = new("Game_" .. bar .. "_" .. key)
@@ -241,6 +241,35 @@ for _, mods in ipairs(SETUPS) do
         w:key(RT, false)
         equal(w:layer(), "", name)
         w:wait(1)
+        -- Held only: the bar of the triggers still held, either let go first
+        for _, o in ipairs({ { LT, RT, "LT", "RT" }, { RT, LT, "RT", "LT" } }) do
+            for _, use in ipairs({ false, true }) do
+                w:key(o[1], true)
+                w:key(o[2], true)
+                equal(w:layer(), "LTRT", name)
+                if use then equal(w:press("PAD1"), "relay of bar:bottom:a", name) end
+                w:key(o[2], false)
+                equal(w:layer(), o[3], name .. ": the second let go")
+                equal(w:press("PAD1"), "relay of bar:" .. w.CK.Mapping.LAYER_BAR[o[3]] .. ":a", name)
+                w:key(o[2], true)
+                equal(w:layer(), "LTRT", name .. ": pressed again")
+                w:key(o[1], false)
+                equal(w:layer(), o[4], name .. ": the first let go")
+                w:key(o[2], false)
+                equal(w:layer(), "", name)
+                w:wait(1)
+            end
+            -- From the double tap's page, and back to it
+            w:tap(o[1])
+            w:key(o[1], true)
+            w:key(o[2], true)
+            equal(w:layer(), "LTRT", name)
+            w:key(o[2], false)
+            equal(w:layer(), o[3] .. "2", name .. ": its page again")
+            w:key(o[1], false)
+            equal(w:layer(), "", name)
+            w:wait(1)
+        end
         -- With a shoulder (the game's class actions): no tap
         w.pad.PADLSHOULDER = true
         w:tap(LT)
@@ -285,6 +314,14 @@ for _, mods in ipairs(SETUPS) do
         w:tap(LT)
         w:tap(RT)
         equal(w:layer(), "LTRT", name .. " toggle alone")
+        w:tap(RT)
+        w:tap(LT)
+        w:key(LT, true)
+        w:key(RT, true)
+        w:key(RT, false)
+        equal(w:layer(), "LTRT", name .. " toggle alone: until both are let go")
+        w:key(LT, false)
+        equal(w:layer(), "LTRT", name .. " toggle alone: left on")
         equal(w.throttle, 0.2, name .. " toggle alone: no clock")
     end
 end
