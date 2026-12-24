@@ -1,0 +1,92 @@
+# This fork: once a day, the original addon's newest release with the double
+# tap merged in, tested, and published as a release here (WowUp installs it).
+# A conflict or a failed test publishes nothing: the last release stays.
+name: Double tap build
+
+on:
+  schedule:
+    - cron: "17 19 * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: doubletap
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Anything new?
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(python tools/doubletap_build.py version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          if grep -qxF "doubletap-$version" <<< "$tags"; then new=false; else new=true; fi
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "$version (new: $new)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Merge the original's release
+        if: steps.version.outputs.new == 'true'
+        run: python tools/doubletap_build.py merge
+
+      - name: Test
+        if: steps.version.outputs.new == 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq lua5.1
+          git ls-files -z '*.lua' | xargs -0 -n1 luac5.1 -p
+          for t in tools/test_*.lua; do echo "== $t"; lua5.1 "$t"; done
+          python -m unittest discover -s tools -p 'test_*.py'
+
+      - name: Package
+        if: steps.version.outputs.new == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python tools/doubletap_build.py package "$VERSION"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.version.outputs.new == 'true'
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: needs.build.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "doubletap-$VERSION" "dist/EasyController-$VERSION.zip" dist/release.json \
+            --target main --title "Easy Controller $VERSION" --notes-file dist/notes.md

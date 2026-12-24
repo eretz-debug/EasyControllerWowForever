@@ -2,6 +2,10 @@
 
 # Easy Controller - Forever
 
+> **Unofficial fork** of [moust4ki's addon](https://github.com/moust4ki/EasyControllerWowForever), with the
+> triggers' double tap added. Each release of the original is merged, tested and published in this
+> repository's [Releases](../../releases) by itself. In WowUp: *Install from URL*, this repository's address.
+
 *Formerly Controller Keyboard.* Download: [CurseForge](https://www.curseforge.com/wow/addons/easy-controller-forever)
 
 **WoW Forever's gamepad play, made easy**, without changing the game's own gamepad UI: a **chat
