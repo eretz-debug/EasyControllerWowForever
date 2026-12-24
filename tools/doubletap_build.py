@@ -2,6 +2,7 @@
 merged in, tested and packaged. Run by .github/workflows/doubletap.yml.
 
     python tools/doubletap_build.py version     the version to build, "1.30.0-doubletap.r3"
+    python tools/doubletap_build.py similar     what the original's release adds that looks like a double tap
     python tools/doubletap_build.py merge       the original's release merged in the working tree
     python tools/doubletap_build.py package V   dist/: the zip of version V, release.json, notes.md
 
@@ -18,6 +19,9 @@ ROOT = Path(__file__).resolve().parent.parent
 UPSTREAM = "https://github.com/moust4ki/EasyControllerWowForever"
 REFS = "refs/upstream-tags/"
 TOC = ROOT / "EasyController.toc"
+# A double tap of its own in the original: its words, in code or in the changelog
+SIMILAR = re.compile(r"double[-_ ]?(tap|press|pull|click|push)|(tap|press|pull|push)(s|ed|ing)?[^.]{0,30} twice"
+                     r"|twice in a row|\b(LT|L2)[ ,+x]*(LT|L2)\b|\b(RT|R2)[ ,+x]*(RT|R2)\b", re.I)
 
 
 def git(*args):
@@ -37,8 +41,22 @@ def latest():
 def version():
     """The original's version, and how many commits of ours are on it."""
     tag = latest()
-    ours = git("rev-list", "--count", "--no-merges", "HEAD", f"^{REFS}{tag}")
+    ours = git("rev-list", "--count", "--no-merges", "HEAD", f"^{REFS}{tag}",
+               "--", ".", ":(exclude).github", ":(exclude)tools")
     return f"{tag[1:]}-doubletap.r{ours}"
+
+
+def similar():
+    """Lines the original added since the release merged here (none: "")."""
+    tag = REFS + latest()
+    base = git("merge-base", "HEAD", tag)
+    found, name = [], ""
+    for line in git("diff", "-U0", "--no-color", base, tag, "--", "*.lua", "*.md", "*.xml").splitlines():
+        if line.startswith("+++ "):
+            name = line[6:]
+        elif line.startswith("+") and SIMILAR.search(line):
+            found.append(f"{name}: {line[1:].strip()[:200]}")
+    return "\n".join(found[:20])
 
 
 def merge():
@@ -82,6 +100,8 @@ if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "version":
         print(version())
+    elif command == "similar":
+        print(similar())
     elif command == "merge":
         merge()
     elif command == "package" and len(sys.argv) == 3:

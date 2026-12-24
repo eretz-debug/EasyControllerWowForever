@@ -1,6 +1,8 @@
 # This fork: once a day, the original addon's newest release with the double
 # tap merged in, tested, and published as a release here (WowUp installs it).
-# A conflict or a failed test publishes nothing: the last release stays.
+# A conflict or a failed test publishes nothing: the last release stays. Nor
+# does a release of the original that seems to have a double tap of its own.
+# The owner is told each time, by a comment on this repository's last commit.
 name: Double tap build
 
 on:
@@ -9,6 +11,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "auto; publish anyway (a double tap in the original looked at); test notice"
+        type: choice
+        options: [auto, publish-anyway, test-notice]
+        default: auto
 
 permissions:
   contents: read
@@ -22,6 +30,8 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       new: ${{ steps.version.outputs.new }}
+      held: ${{ steps.similar.outputs.held }}
+      found: ${{ steps.similar.outputs.found }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,12 +55,21 @@ jobs:
           echo "new=$new" >> "$GITHUB_OUTPUT"
           echo "$version (new: $new)" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: A double tap of its own in the original?
+        id: similar
+        if: steps.version.outputs.new == 'true' && inputs.mode != 'publish-anyway'
+        run: |
+          found="$(python tools/doubletap_build.py similar)"
+          if [ -n "$found" ]; then held=true; else held=false; fi
+          mark="END_$(openssl rand -hex 16)"
+          { echo "held=$held"; echo "found<<$mark"; echo "$found"; echo "$mark"; } >> "$GITHUB_OUTPUT"
+
       - name: Merge the original's release
-        if: steps.version.outputs.new == 'true'
+        if: steps.version.outputs.new == 'true' && steps.similar.outputs.held != 'true'
         run: python tools/doubletap_build.py merge
 
       - name: Test
-        if: steps.version.outputs.new == 'true'
+        if: steps.version.outputs.new == 'true' && steps.similar.outputs.held != 'true'
         run: |
           sudo apt-get update -q && sudo apt-get install -yq lua5.1
           git ls-files -z '*.lua' | xargs -0 -n1 luac5.1 -p
@@ -58,13 +77,13 @@ jobs:
           python -m unittest discover -s tools -p 'test_*.py'
 
       - name: Package
-        if: steps.version.outputs.new == 'true'
+        if: steps.version.outputs.new == 'true' && steps.similar.outputs.held != 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: python tools/doubletap_build.py package "$VERSION"
 
       - uses: actions/upload-artifact@v7
-        if: steps.version.outputs.new == 'true'
+        if: steps.version.outputs.new == 'true' && steps.similar.outputs.held != 'true'
         with:
           name: dist
           path: dist/
@@ -72,7 +91,7 @@ jobs:
 
   publish:
     needs: build
-    if: needs.build.outputs.new == 'true'
+    if: needs.build.outputs.new == 'true' && needs.build.outputs.held != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -90,3 +109,47 @@ jobs:
         run: |
           gh release create "doubletap-$VERSION" "dist/EasyController-$VERSION.zip" dist/release.json \
             --target main --title "Easy Controller $VERSION" --notes-file dist/notes.md
+
+  notice:
+    needs: [build, publish]
+    if: always() && (needs.build.outputs.held == 'true' || needs.build.result == 'failure' || needs.publish.result == 'failure' || inputs.mode == 'test-notice')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Tell the owner, once for each version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          HELD: ${{ needs.build.outputs.held }}
+          FOUND: ${{ needs.build.outputs.found }}
+          TEST: ${{ inputs.mode == 'test-notice' }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          base="${VERSION%%-*}"
+          original="https://github.com/moust4ki/EasyControllerWowForever/releases/tag/v$base"
+          if [ "$HELD" = true ]; then
+            mark="<!-- held $VERSION -->"
+            text="**원본 $base 에 더블탭과 비슷한 기능이 들어간 것 같아 업데이트를 멈췄습니다.** 지금 쓰는 버전은 그대로 유지됩니다.
+
+          - [원본 $base 의 변경 내역]($original)을 확인해 주세요.
+          - 같은 기능이면 WowUp에서 이 애드온을 빼고 CurseForge의 원본으로 돌아가면 됩니다.
+          - 다른 기능이면 [Double tap build]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/doubletap.yml) › Run workflow에서 publish-anyway를 고르세요.
+
+          발견한 부분:
+          \`\`\`\`text
+          $FOUND
+          \`\`\`\`"
+          elif [ "$TEST" = true ]; then
+            mark="<!-- test $GITHUB_RUN_ID -->"
+            text="알림 시험입니다. 원본에 같은 기능이 들어가거나 자동으로 합치지 못하면 이렇게 알려드립니다."
+          else
+            mark="<!-- failed $VERSION -->"
+            text="**원본 ${base:-새 버전}을 자동으로 합치지 못했습니다** (충돌 또는 테스트 실패). 지금 쓰는 버전은 그대로 유지됩니다. [실행 기록]($RUN)"
+          fi
+          if gh api --paginate "repos/$GITHUB_REPOSITORY/comments" --jq '.[].body' | grep -qxF -- "$mark"; then
+            echo "Already told"
+            exit 0
+          fi
+          printf '@%s %s\n\n%s\n' "$GITHUB_REPOSITORY_OWNER" "$text" "$mark" > body.md
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/comments" -F body=@body.md --jq .html_url
