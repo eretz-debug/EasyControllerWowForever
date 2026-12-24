@@ -79,6 +79,10 @@ local TRIGGER = [[
         owner:SetAttribute("ck-both", nil)
         owner:SetAttribute("ck-double", nil)
         owner:SetAttribute("ck-tap", nil)
+        -- None left on: off (nothing bound over the window's keys)
+        if not (owner:GetAttribute("ck-on-LT") or owner:GetAttribute("ck-on-RT") or owner:GetAttribute("ck-on-double")) then
+            owner:RunAttribute("ck-apply")
+        end
         return false
     end
     local toggling = owner:GetAttribute("ck-toggling")
@@ -149,6 +153,18 @@ local TRIGGER = [[
         end
     end
     owner:RunAttribute("ck-apply")
+    -- The game's own bar of a trigger on (see T:Build): it looks again
+    local top = owner:GetAttribute("ck-sync") and owner:GetFrameRef("ck-game1")
+    if top then
+        local level = top:GetFrameLevel()
+        for i = 2, 5 do
+            local bar = owner:GetFrameRef("ck-game" .. i)
+            if bar and bar:GetFrameLevel() > level then
+                self:SetAttribute("useOnKeyDown", down and true or false)
+                return "cksync"
+            end
+        end
+    end
     return false
 ]]
 
@@ -261,10 +277,24 @@ function T:Build()
         local b = CK.NewFrame("Button", "ControllerKeyboardToggle" .. t, nil, "SecureActionButtonTemplate")
         b:RegisterForClicks("AnyDown", "AnyUp")
         b:SetAttribute("ck-trigger", t)
+        b:SetAttribute("*type-cksync", "macro")
+        b:SetAttribute("*macrotext-cksync", "/click ControllerKeyboardToggleSync LeftButton true\n/click ControllerKeyboardToggleSync RightButton true")
         SecureHandlerWrapScript(b, "OnClick", h, TRIGGER)
         b:Hide()
         self.triggers[t] = b
     end
+    -- The game looks at the triggers really held each time a slot of its bar
+    -- changes (a spell used), a stance, a page: it puts their bar on by
+    -- itself, and waits for a release that comes to us (reported: LT + RT's
+    -- bar left on after a spell, the buttons still its own). Its page turned
+    -- on and back, by its own button, in a fight too: it looks again. Only
+    -- when such a bar is on: the game sets the active one a frame level up.
+    local s = CK.NewFrame("Button", "ControllerKeyboardToggleSync", nil, "SecureActionButtonTemplate")
+    s:RegisterForClicks("AnyDown")
+    s:SetAttribute("useOnKeyDown", true)
+    s:SetAttribute("type", "click")
+    s:Hide()
+    self.sync = s
     self.relays, self.paged = {}, {}
     local c = CK.NewFrame("Frame", "ControllerKeyboardToggleClock", UIParent, "SecureHandlerAttributeTemplate")
     c:SetAttribute("ck-every", TICK)
@@ -396,6 +426,23 @@ function T:SetTarget(slot, input, layer)
     h:SetAttribute("ck-" .. layer .. "-" .. slot, value)
 end
 
+-- The game's bars and its page button, for the triggers (see T:Build)
+local GAME_BARS = { "topBar", "leftBar", "rightBar", "bottomBar", "stanceBar" }
+function T:GameRefs()
+    local h = self.header
+    local unit = GamepadMainActionBarFrame and GamepadMainActionBarFrame.PageUnit
+    local button = unit and unit.PageTracker and unit.PageTracker.ChangePageButton
+    for i, name in ipairs(GAME_BARS) do
+        local bar = unit and unit.actionBars and unit.actionBars[name]
+        local readable = bar and bar.IsProtected and bar:IsProtected()
+        if not (readable and pcall(SecureHandlerSetFrameRef, h, "ck-game" .. i, bar)) then
+            h:SetAttribute("frameref-ck-game" .. i, nil)
+        end
+    end
+    self.sync:SetAttribute("clickbutton", button)
+    h:SetAttribute("ck-sync", button and true or nil)
+end
+
 -- The game's own wheels its class actions open (ClassActionFlyout.lua)
 local FLYOUTS = { "GamepadSpellFlyout", "GamepadPetActionFlyout", "GamepadPetSpellFlyout" }
 
@@ -491,6 +538,7 @@ function T:Apply()
             h:SetAttribute("frameref-ck-flyout" .. i, nil)
         end
     end
+    self:GameRefs()
     self.live = true
     for t, key in pairs(TRIGGERS) do
         self.triggers[t]:SetAttribute("ck-mod", M:TriggerModifier(key) and true or nil)
@@ -998,7 +1046,8 @@ function T:Draw()
     local k = main and main.GetEffectiveScale and CK.Plain(main:GetEffectiveScale())
     k = k and k / (UIParent:GetEffectiveScale() or 1)
     if k and k > 0 and math.abs((v:GetScale() or 1) - k) > 0.001 then v:SetScale(k) end
-    if frame and not compact and gameTop then
+    -- (a double tap's page: over the game's bar of that trigger too)
+    if frame and not compact and (gameTop or page) then
         v.trigger:Hide()
         self:DrawActive(layer, bar, page)
         self:Halo(layer)
@@ -1017,6 +1066,7 @@ function T:Draw()
     local P = CK.Paddles
     for key, s in pairs(v.slots) do
         local over = P:NativeButton("bar:top:" .. key)
+        if page and over and not over:IsVisible() then over = P:NativeButton("bar:" .. bar .. ":" .. key) end
         local input = byBar()[key]
         local action = page and ("bar:" .. bar .. ":" .. key .. ":" .. page)
             or input and CK.Mapping:GetReplaced(input.id, layer) or ("bar:" .. bar .. ":" .. key)

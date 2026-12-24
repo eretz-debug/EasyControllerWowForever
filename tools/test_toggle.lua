@@ -57,7 +57,7 @@ local function fixture(features, mods)
     function Frame:SetScript(k, f) self.scripts[k] = f end
     function Frame:SetTexture(t) self.texture = t end
     function Frame:GetEffectiveScale() return 1 end
-    function Frame:GetFrameLevel() return 1 end
+    function Frame:GetFrameLevel() return self.level or 1 end
     function Frame:ClearBinding(key) w.bindings[key] = nil end
     function Frame:SetBindingClick(_, key, name) w.bindings[key] = name end
     function Frame:SetBinding(_, key, command) w.bindings[key] = "cmd:" .. command end
@@ -110,7 +110,26 @@ local function fixture(features, mods)
         native["bar:top:" .. key] = b
     end
     GamepadMainActionBarFrame = new()
-    GamepadMainActionBarFrame.PageUnit = { actionBars = bars }
+    bars.topBar, bars.stanceBar = new(), new()
+    bars.topBar.BackgroundFocus = false
+    -- The game's active bar: chosen by the keys really down, whenever it
+    -- looks (a slot changed, a page turned...), told by its frame level
+    w.page = 1
+    function w:look()
+        local lt, rt = self.pad.PADLTRIGGER, self.pad.PADRTRIGGER
+        self.active = lt and rt and "bottom" or lt and "left" or rt and "right" or "top"
+        for name, bar in pairs(bars) do bar.level = name == self.active .. "Bar" and 5 or 4 end
+        for key in pairs(BAR) do native["bar:top:" .. key].collapsed = self.active ~= "top" end
+    end
+    w:look()
+    local turn = new()
+    function turn:Click(button)
+        assert(w.secure > 0 or not w.combat, "the page turned by insecure code in combat")
+        w.page = (w.page - 1 + (button == "RightButton" and -1 or 1)) % 3 + 1
+        w.turns = (w.turns or 0) + 1
+        w:look()
+    end
+    GamepadMainActionBarFrame.PageUnit = { actionBars = bars, PageTracker = { ChangePageButton = turn } }
 
     local INPUTS = {}
     for key, pad in pairs(PAD) do INPUTS[#INPUTS + 1] = { id = key:upper(), key = pad, bar = key } end
@@ -164,7 +183,18 @@ local function fixture(features, mods)
         if b then
             if b.scripts.PreClick then b.scripts.PreClick(b, "LeftButton", down) end
             local go = b.wrap and run(b.wrap, "self, button, down, owner", b, "LeftButton", down, b.owner)
-            if go ~= false and down then
+            if type(go) == "string" then
+                -- Another click of it: on the press or the release asked, a
+                -- macro of "/click"s on buttons that click the game's
+                assert(b:GetAttribute("useOnKeyDown") == (down and true or false), "never run")
+                assert(b:GetAttribute("*type-" .. go) == "macro")
+                w.secure = w.secure + 1
+                for target, with in b:GetAttribute("*macrotext-" .. go):gmatch("/click (%S+) (%S+) true") do
+                    assert(_G[target]:GetAttribute("type") == "click" and _G[target]:GetAttribute("useOnKeyDown"))
+                    _G[target]:GetAttribute("clickbutton"):Click(with)
+                end
+                w.secure = w.secure - 1
+            elseif go ~= false and down then
                 w.cast[#w.cast + 1] = b:GetAttribute("type") == "action" and b:GetAttribute("action") or b:GetAttribute("clickbutton")
             end
         end
@@ -270,6 +300,41 @@ for _, mods in ipairs(SETUPS) do
             equal(w:layer(), "", name)
             w:wait(1)
         end
+        -- A spell used with triggers held changes a slot: the game looks at
+        -- the keys down and puts its own bar on. Let go, it is back too
+        equal(w.turns, nil, name .. ": nothing asked of the game without it")
+        for _, page in ipairs({ 1, 3 }) do
+            w.page = page
+            for _, o in ipairs({ { LT, RT, "left" }, { RT, LT, "right" } }) do
+                w:key(o[1], true)
+                w:key(o[2], true)
+                w:press("PADDDOWN")
+                w:look()
+                equal(w.active, "bottom", name)
+                w:key(o[2], false)
+                equal(w.active, o[3], name .. ": the game's bar, one trigger let go")
+                w:key(o[2], true)
+                equal(w.active, "bottom", name .. ": the game's bar, pressed again")
+                w:key(o[2], false)
+                w:key(o[1], false)
+                equal(w.active, "top", name .. ": the game's bar, both let go")
+                equal(w:layer(), "", name)
+                equal(w.page, page, name .. ": the game's page as it was")
+                w:wait(1)
+            end
+        end
+        -- A window of the game took the pad with them held: none left on
+        w:key(LT, true)
+        w:key(RT, true)
+        w.secure = 1
+        w.T.header:SetAttribute("ck-off", true)
+        w.secure = 0
+        w:key(RT, false)
+        equal(w:layer(), "", name .. ": let go over a window")
+        w:key(LT, false)
+        w.secure = 1
+        w.T.header:SetAttribute("ck-off", nil)
+        w.secure = 0
         -- With a shoulder (the game's class actions): no tap
         w.pad.PADLSHOULDER = true
         w:tap(LT)
@@ -363,7 +428,15 @@ for _, compact in ipairs({ true, false }) do
     w:key(RT, true)
     w.T:Draw()
     equal(slots.a.icon.texture, "bar:right:a:2")
+    -- The game's own bar on meanwhile (its page 1): ours still over it
+    w:look()
+    for key in pairs(BAR) do _G["Game_top_" .. key].shown = not compact end
+    slots.a:Hide()
+    w.T:Draw()
+    equal(slots.a:IsShown(), true, "the page over the game's bar")
+    equal(slots.a.icon.texture, "bar:right:a:2")
     w:key(RT, false)
+    for key in pairs(BAR) do _G["Game_top_" .. key].shown = true end
     w.T:Draw()
     equal(slots.a:IsShown(), false)
 end
