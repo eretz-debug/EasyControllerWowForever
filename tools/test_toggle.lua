@@ -335,6 +335,43 @@ for _, mods in ipairs(SETUPS) do
         w.secure = 1
         w.T.header:SetAttribute("ck-off", nil)
         w.secure = 0
+        -- The first attack: the keys are all set again as the fight starts,
+        -- the triggers held still are, whichever they are
+        local function fight()
+            w.combat = false
+            w.T:Apply()
+            w.combat = combat
+        end
+        for _, o in ipairs({ { LT, RT, "LT", "RT" }, { RT, LT, "RT", "LT" } }) do
+            for _, double in ipairs({ "", "2" }) do
+                if double ~= "" then w:tap(o[1]) end
+                w:key(o[1], true)
+                w:press("PAD1")
+                fight()
+                equal(w:layer(), o[3] .. double, name .. ": held as a fight starts")
+                w:key(o[2], true)
+                equal(w:layer(), "LTRT", name .. ": the other one then")
+                fight()
+                equal(w:layer(), "LTRT", name .. ": both held as a fight starts")
+                w:key(o[2], false)
+                equal(w:layer(), o[3] .. double, name)
+                w:key(o[1], false)
+                equal(w:layer(), "", name)
+                w:wait(1)
+            end
+            -- Let go while something else had the keys: none left held
+            w:key(o[1], true)
+            w.pad[o[1]] = nil
+            fight()
+            equal(w:layer(), "", name .. ": let go meanwhile")
+            w:key(o[1], true)
+            w.pad[o[1]] = nil
+            w:key(o[2], true)
+            equal(w:layer(), o[4], name .. ": a release never told")
+            w:key(o[2], false)
+            equal(w:layer(), "", name)
+            w:wait(1)
+        end
         -- With a shoulder (the game's class actions): no tap
         w.pad.PADLSHOULDER = true
         w:tap(LT)
@@ -368,6 +405,20 @@ for _, mods in ipairs(SETUPS) do
         w.combat = false
         w.T:Release()
         equal(w:layer(), "", name .. " toggle, combat over")
+
+        -- With the toggle, a fight starting with one held
+        w = fixture({ triggerToggle = true }, mods)
+        w:key(LT, true)
+        w:press("PAD1")
+        w.T:Apply()
+        w.combat = combat
+        equal(w:layer(), "LT", name .. " toggle, a fight starts")
+        w:key(RT, true)
+        equal(w:layer(), "LTRT", name .. " toggle, a fight starts")
+        w:press("PAD1")
+        w:key(RT, false)
+        w:key(LT, false)
+        equal(w:layer(), "", name .. " toggle, held then: nothing left on")
 
         -- The toggle alone, as before
         w = fixture({ triggerToggle = true }, mods)

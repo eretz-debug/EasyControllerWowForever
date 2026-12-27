@@ -97,6 +97,19 @@ local TRIGGER = [[
         if flyout and flyout:IsShown() then withShoulder = true end
     end
     if down then
+        -- The other one as it really is: its press or its release may have
+        -- gone elsewhere (a window of the game)
+        local key = owner:GetAttribute("ck-pad-" .. other)
+        if pad and key then
+            if not pad[key] then
+                owner:SetAttribute("ck-held-" .. other, nil)
+                owner:SetAttribute("ck-both", nil)
+                if owner:GetAttribute("ck-double") == other then owner:SetAttribute("ck-double", nil) end
+            elseif not owner:GetAttribute("ck-held-" .. other) then
+                owner:SetAttribute("ck-held-" .. other, true)
+                owner:SetAttribute("ck-used-" .. other, true)
+            end
+        end
         owner:SetAttribute("ck-held-" .. t, true)
         owner:SetAttribute("ck-used-" .. t, withShoulder and true or nil)
         local tapped = owner:GetAttribute("ck-tap") == t and not withShoulder
@@ -218,6 +231,28 @@ local CLOCK_TICK = [[
     local header = self:GetFrameRef("ck-header")
     header:SetAttribute("ck-tap", nil)
     header:SetAttribute("ck-timing", nil)
+]]
+
+-- The keys set again (T:Apply): the triggers held still are, those let go
+-- meanwhile aren't. One whose press we never had is no press alone.
+local HELD = [[
+    local state = GetGamePadState()
+    local pad = state and state.buttons
+    for i = 1, 2 do
+        local t = i == 1 and "LT" or "RT"
+        local key = self:GetAttribute("ck-pad-" .. t)
+        if pad and key and pad[key] then
+            if not self:GetAttribute("ck-held-" .. t) then
+                self:SetAttribute("ck-held-" .. t, true)
+                self:SetAttribute("ck-used-" .. t, true)
+            end
+        else
+            self:SetAttribute("ck-held-" .. t, nil)
+            if self:GetAttribute("ck-double") == t then self:SetAttribute("ck-double", nil) end
+        end
+    end
+    if not (self:GetAttribute("ck-held-LT") or self:GetAttribute("ck-held-RT")) then self:SetAttribute("ck-both", nil) end
+    self:RunAttribute("ck-apply")
 ]]
 
 -- A key pressed while a bar is on: the triggers held were used
@@ -482,10 +517,6 @@ function T:Apply()
     self.live = nil
     ClearOverrideBindings(h)
     h:SetAttribute("ck-bound", nil)
-    h:SetAttribute("ck-held-LT", nil)
-    h:SetAttribute("ck-held-RT", nil)
-    h:SetAttribute("ck-both", nil)
-    h:SetAttribute("ck-double", nil)
     h:SetAttribute("ck-tap", nil)
     h:SetAttribute("ck-timing", nil)
     self.keys = {}
@@ -503,7 +534,13 @@ function T:Apply()
     if self.view then self.view:SetShown(self:On()) end
     -- (off: the game's buttons of its bars visible again, whatever hid ours)
     if self.view and not self:On() then self:ShowGame() end
+    if not toggling then h:SetAttribute("ck-both", nil) end
+    if not doubling then h:SetAttribute("ck-double", nil) end
     if not (self:On() and M:CoreActive()) then
+        h:SetAttribute("ck-held-LT", nil)
+        h:SetAttribute("ck-held-RT", nil)
+        h:SetAttribute("ck-both", nil)
+        h:SetAttribute("ck-double", nil)
         h:SetAttribute("ck-layer", "")
         h:SetAttribute("ck-doubled", nil)
         h:SetAttribute("ck-n", 0)
@@ -541,13 +578,16 @@ function T:Apply()
     self:GameRefs()
     self.live = true
     for t, key in pairs(TRIGGERS) do
+        h:SetAttribute("ck-pad-" .. t, M.padIndex(key))
         self.triggers[t]:SetAttribute("ck-mod", M:TriggerModifier(key) and true or nil)
         for _, prefix in ipairs(PREFIXES) do
             SetOverrideBindingClick(h, true, prefix .. key, self.triggers[t]:GetName(), "LeftButton")
         end
     end
     self:Refs(true)
-    SecureHandlerExecute(h, [[self:RunAttribute("ck-apply")]])
+    -- The triggers held stay held (reported: LT held through the first
+    -- attack, RT pressed then: RT's bar, the fight's start had forgotten LT)
+    SecureHandlerExecute(h, HELD)
 end
 
 -- The paddles' routers read the layer from the header while it is on
