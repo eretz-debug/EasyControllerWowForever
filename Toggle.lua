@@ -711,6 +711,30 @@ local TRIGGER_SIZE, PLUS_GAP = 24, 4
 local HALO_SUFFIX = { Shapes = "-ps", Reverse = "-switch" }
 local HALO_TOP, HALO_BEHIND = 62, 88
 
+-- The mouse on a button of ours: what it shows (reported: none on a double
+-- tap's page, the mouse was on the game's button under it, of page 1). Asked
+-- again by the tooltip while it shows: another bar on meanwhile, its own
+local function tooltip(s)
+    local action = s.action
+    local kind, value = (action or ""):match("^(%a+):(.+)$")
+    local slot = kind == "bar" and CK.Paddles:NativeSlot(action)
+    local id = tonumber(value)
+    if GameTooltip_SetDefaultAnchor then GameTooltip_SetDefaultAnchor(GameTooltip, s) else GameTooltip:SetOwner(s, "ANCHOR_RIGHT") end
+    if slot and CK.Paddles.SlotTexture(slot) then
+        GameTooltip:SetAction(slot)
+    elseif kind == "spell" and id and GameTooltip.SetSpellByID then
+        GameTooltip:SetSpellByID(id)
+    elseif kind == "item" and id and GameTooltip.SetItemByID then
+        GameTooltip:SetItemByID(id)
+    else
+        -- (a slot left empty: nothing, as the game's; its jump, a wheel...: the name)
+        local name = action and CK.Mapping:ActionIcon(action) and CK.Mapping:ActionName(action)
+        if not name then return GameTooltip:Hide() end
+        GameTooltip:SetText(name, 1, 1, 1)
+    end
+    GameTooltip:Show()
+end
+
 -- A button of ours: the icon on a dark slot (round or square), the game's
 -- ring over it, a cooldown, a count
 local function newSlot(parent, key)
@@ -748,6 +772,14 @@ local function newSlot(parent, key)
     s.count = s:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
     s.count:SetPoint("BOTTOMRIGHT", -2, 2)
     s.key = key
+    -- The mouse over it only: a click, a drag go to the game's button under it
+    if s.SetMouseMotionEnabled and s.SetMouseClickEnabled then
+        s:SetMouseMotionEnabled(true)
+        s:SetMouseClickEnabled(false)
+        s:SetScript("OnEnter", tooltip)
+        s:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        s.UpdateTooltip = tooltip
+    end
     s.tint = { 1, 1, 1 }
     s:Hide()
     return s
@@ -937,6 +969,7 @@ local function paint(s, over, action, tinted)
     local count = slot and C_ActionBar and C_ActionBar.GetActionDisplayCount and select(2, pcall(C_ActionBar.GetActionDisplayCount, slot))
     s.count:SetText(type(count) == "string" and count or "")
     P.ApplyCooldown(s.cooldown, action)
+    s.action = action
     s:Show()
 end
 

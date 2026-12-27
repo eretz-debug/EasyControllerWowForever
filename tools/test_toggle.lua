@@ -141,7 +141,7 @@ local function fixture(features, mods)
         SetGlyph = function(_, tex, id) tex.glyph = id end, GlyphStyle = function() end,
         Range = { ActionOutOfRange = function() return false end, UsableColor = function() return 1, 1, 1 end },
         Paddles = { NativeButton = function(_, a) return native[a] end, LiveButton = function(_, a) return native[a] end,
-            CompactBar = function() return w.compact end, ApplyCooldown = function() end, SetIcon = function() end } }
+            CompactBar = function() return w.compact end, SlotTexture = function(slot) return slot ~= w.empty and slot end, ApplyCooldown = function() end, SetIcon = function() end } }
     CK.Mapping = { INPUTS = INPUTS, BY_ID = BY_ID, LAYER_BAR = { [""] = "top", LT = "left", RT = "right", LTRT = "bottom" },
         taken = {}, relayBars = {}, routers = {},
         TriggerModifier = function(_, key) return mods[key] end,
@@ -151,7 +151,8 @@ local function fixture(features, mods)
         NativeBarButton = function(_, input, layer) return native["bar:" .. CK.Mapping.LAYER_BAR[layer] .. ":" .. input.bar] end,
         BarAction = function(_, input, layer) return "bar:" .. CK.Mapping.LAYER_BAR[layer] .. ":" .. input.bar end,
         BarRelay = function(id) return "relay of " .. id end,
-        padIndex = function(b) return b end, ActionIcon = function(_, a) return a end }
+        padIndex = function(b) return b end, ActionIcon = function(_, a) return a ~= w.none and a or nil end,
+        ActionName = function(_, a) return "name of " .. a end }
     function CK.Paddles:NativeSlot(action)
         local bar, key, page = action:match("^bar:(%a+):(%a+):(%d+)$")
         return page and CK.Toggle:PagedSlot(bar, key, tonumber(page)) or nil
@@ -484,6 +485,22 @@ for _, compact in ipairs({ true, false }) do
     for key in pairs(BAR) do _G["Game_top_" .. key].shown = not compact end
     slots.a:Hide()
     w.T:Draw()
+    -- The mouse over it: that page's slot; emptied: nothing
+    local shown
+    GameTooltip = { SetOwner = function() shown = nil end, Show = function() end, Hide = function() shown = nil end,
+        SetAction = function(_, slot) shown = slot end, SetSpellByID = function(_, id) shown = "spell " .. id end,
+        SetText = function(_, text) shown = text end }
+    slots.a.scripts.OnEnter(slots.a)
+    equal(shown, RIGHT_A, "the tooltip of the page")
+    w.empty, w.none = RIGHT_A, "bar:right:a:2"
+    slots.a:UpdateTooltip()
+    equal(shown, nil, "no tooltip of an empty slot")
+    w.empty, w.none = nil, nil
+    slots.a.action = "spell:12"
+    slots.a:UpdateTooltip()
+    equal(shown, "spell 12", "the tooltip of a spell put there")
+    slots.a.scripts.OnLeave(slots.a)
+    equal(shown, nil)
     equal(slots.a:IsShown(), true, "the page over the game's bar")
     equal(slots.a.icon.texture, "bar:right:a:2")
     w:key(RT, false)
